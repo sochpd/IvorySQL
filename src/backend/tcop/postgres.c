@@ -172,6 +172,12 @@ static int	InteractiveBackend(StringInfo inBuf);
 static int	interactive_getc(void);
 static int	SocketBackend(StringInfo inBuf);
 static int	ReadCommand(StringInfo inBuf);
+static int	ProtocolReadCommand(StringInfo inBuf);
+static void ProtocolEndCommand(const QueryCompletion *qc, CommandDest dest);
+static void ProtocolSendCancelKey(void);
+static void ProtocolCommReset(void);
+static bool ProtocolIsReadingMsg(void);
+static void ProtocolSendReadyForQuery(CommandDest dest);
 static void forbidden_in_wal_sender(char firstchar);
 static bool check_log_statement(List *stmt_list);
 static int	errdetail_execute(List *raw_parsetree_list);
@@ -491,6 +497,91 @@ ReadCommand(StringInfo inBuf)
 	else
 		result = InteractiveBackend(inBuf);
 	return result;
+}
+
+static int
+ProtocolReadCommand(StringInfo inBuf)
+{
+	if (MyProcPort != NULL &&
+		MyProcPort->protocol_handler != NULL &&
+		MyProcPort->protocol_handler->read_command != NULL)
+		return MyProcPort->protocol_handler->read_command(inBuf);
+
+	return ReadCommand(inBuf);
+}
+
+static void
+ProtocolEndCommand(const QueryCompletion *qc, CommandDest dest)
+{
+	if (MyProcPort != NULL &&
+		MyProcPort->protocol_handler != NULL &&
+		MyProcPort->protocol_handler->end_command != NULL)
+	{
+		MyProcPort->protocol_handler->end_command(qc, dest);
+		return;
+	}
+
+	EndCommand(qc, dest, false);
+}
+
+static void
+ProtocolSendCancelKey(void)
+{
+	if (MyProcPort != NULL &&
+		MyProcPort->protocol_handler != NULL &&
+		MyProcPort->protocol_handler->send_cancel_key != NULL)
+	{
+		MyProcPort->protocol_handler->send_cancel_key(MyProcPid);
+		return;
+	}
+
+	{
+		StringInfoData buf;
+
+		pq_beginmessage(&buf, PqMsg_BackendKeyData);
+		pq_sendint32(&buf, (int32) MyProcPid);
+		pq_sendbytes(&buf, MyCancelKey, MyCancelKeyLength);
+		pq_endmessage(&buf);
+	}
+}
+
+static void
+ProtocolCommReset(void)
+{
+	if (MyProcPort != NULL &&
+		MyProcPort->protocol_handler != NULL &&
+		MyProcPort->protocol_handler->comm_reset != NULL)
+	{
+		MyProcPort->protocol_handler->comm_reset();
+		return;
+	}
+
+	pq_comm_reset();
+}
+
+static bool
+ProtocolIsReadingMsg(void)
+{
+	if (MyProcPort != NULL &&
+		MyProcPort->protocol_handler != NULL &&
+		MyProcPort->protocol_handler->is_reading_msg != NULL)
+		return MyProcPort->protocol_handler->is_reading_msg();
+
+	return pq_is_reading_msg();
+}
+
+static void
+ProtocolSendReadyForQuery(CommandDest dest)
+{
+	if (MyProcPort != NULL &&
+		MyProcPort->protocol_handler != NULL &&
+		MyProcPort->protocol_handler->send_ready_for_query != NULL)
+	{
+		MyProcPort->protocol_handler->send_ready_for_query(dest);
+		return;
+	}
+
+	ReadyForQuery(dest);
 }
 
 /*
@@ -1401,7 +1492,7 @@ exec_simple_query(const char *query_string)
 		 * command the client sent, regardless of rewriting. (But a command
 		 * aborted by error will not send an EndCommand report at all.)
 		 */
-		EndCommand(&qc, dest, false);
+		ProtocolEndCommand(&qc, dest);
 
 		/* Now we may drop the per-parsetree context, if one was created. */
 		if (per_parsetree_context)
@@ -2532,7 +2623,7 @@ exec_execute_message(const char *portal_name, long max_rows)
 		}
 
 		/* Send appropriate CommandComplete to client */
-		EndCommand(&qc, dest, false);
+		ProtocolEndCommand(&qc, dest);
 	}
 	else
 	{
@@ -4583,14 +4674,8 @@ PostgresMain(const char *dbname, const char *username)
 	 */
 	if (whereToSendOutput == DestRemote)
 	{
-		StringInfoData buf;
-
 		Assert(MyCancelKeyLength > 0);
-		pq_beginmessage(&buf, PqMsg_BackendKeyData);
-		pq_sendint32(&buf, (int32) MyProcPid);
-
-		pq_sendbytes(&buf, MyCancelKey, MyCancelKeyLength);
-		pq_endmessage(&buf);
+		ProtocolSendCancelKey();
 		/* Need not flush since ReadyForQuery will do it. */
 	}
 
@@ -4682,7 +4767,7 @@ PostgresMain(const char *dbname, const char *username)
 		DoingCommandRead = false;
 
 		/* Make sure libpq is in a good state */
-		pq_comm_reset();
+		ProtocolCommReset();
 
 		/* Report the error to the client and/or server log */
 		EmitErrorReport();
@@ -4750,7 +4835,7 @@ PostgresMain(const char *dbname, const char *username)
 		 * messages from the client, so there isn't much we can do with the
 		 * connection anymore.
 		 */
-		if (pq_is_reading_msg())
+		if (ProtocolIsReadingMsg())
 			ereport(FATAL,
 					(errcode(ERRCODE_PROTOCOL_VIOLATION),
 					 errmsg("terminating connection because protocol synchronization was lost")));
@@ -4936,7 +5021,7 @@ PostgresMain(const char *dbname, const char *username)
 							   (double) auth_duration / NS_PER_US));
 			}
 
-			ReadyForQuery(whereToSendOutput);
+			ProtocolSendReadyForQuery(whereToSendOutput);
 			send_ready_for_query = false;
 		}
 
@@ -4951,7 +5036,7 @@ PostgresMain(const char *dbname, const char *username)
 		/*
 		 * (3) read a command (loop blocks here)
 		 */
-		firstchar = ReadCommand(&input_message);
+		firstchar = ProtocolReadCommand(&input_message);
 
 		/*
 		 * (4) turn off the idle-in-transaction and idle-session timeouts if

@@ -53,6 +53,7 @@ typedef struct
 #include "datatype/timestamp.h"
 #include "libpq/hba.h"
 #include "libpq/pqcomm.h"
+#include "postmaster/protocol_interface.h"
 
 
 /*
@@ -238,6 +239,9 @@ typedef struct Port
 	 */
 	char	connmode;
 
+	/* Wire protocol handler selected by postmaster for this connection. */
+	const ProtocolInterface *protocol_handler;
+
 	/*
 	 * This is a bit of a hack. raw_buf is data that was previously read and
 	 * buffered in a higher layer but then "unread" and needs to be read again
@@ -261,6 +265,7 @@ typedef struct ClientSocket
 {
 	pgsocket	sock;			/* File descriptor */
 	SockAddr	raddr;			/* remote addr (client) */
+	const ProtocolInterface *protocol_handler;
 } ClientSocket;
 
 #ifdef USE_SSL

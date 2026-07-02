@@ -231,19 +231,29 @@ static struct config_int Ivy_ConfigureNamesInt[] =
 #endif
 #ifdef IVY_GUC_INT_PARAMS
 
-	{
-		{"ivorysql.port", PGC_POSTMASTER, CONN_AUTH_SETTINGS,
-			gettext_noop("Sets the Oracle TCP port the server listens on."),
-			NULL
+		{
+			{"ivorysql.port", PGC_POSTMASTER, CONN_AUTH_SETTINGS,
+				gettext_noop("Sets the Oracle TCP port the server listens on."),
+				NULL
+			},
+			&OraPortNumber,
+			1521, 1, 65535,
+			NULL, NULL, NULL
 		},
-		&OraPortNumber,
-		1521, 1, 65535,
-		NULL, NULL, NULL
-	},
+
+		{
+			{"mysql_port", PGC_POSTMASTER, CONN_AUTH_SETTINGS,
+				gettext_noop("Sets the MySQL protocol TCP port the server listens on. Zero disables the listener."),
+				NULL
+			},
+			&MySQLPortNumber,
+			0, 0, 65535,
+			NULL, NULL, NULL
+		},
 
 
 
-	{
+		{
 		{"ivorysql.datetime_ignore_nls_mask", PGC_USERSET, COMPAT_ORACLE_OPTIONS,
 			gettext_noop("Sets the datetime type input is not controlled by the NLS parameter."),
 			NULL,

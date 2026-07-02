@@ -29,6 +29,7 @@
 #include "miscadmin.h"
 #include "parser/scansup.h"
 #include "postmaster/postmaster.h"
+#include "postmaster/protocol_interface.h"
 #include "replication/walsender.h"
 #include "storage/fd.h"
 #include "storage/ipc.h"
@@ -124,7 +125,13 @@ BackendMain(const void *startup_data, size_t startup_data_len)
 	 */
 	MemoryContextSwitchTo(TopMemoryContext);
 
-	PostgresMain(MyProcPort->database_name, MyProcPort->user_name);
+	if (MyProcPort->protocol_handler != NULL &&
+		MyProcPort->protocol_handler->mainfunc != NULL)
+		MyProcPort->protocol_handler->mainfunc(MyProcPort);
+	else
+		PostgresMain(MyProcPort->database_name, MyProcPort->user_name);
+
+	pg_unreachable();
 }
 
 
@@ -179,7 +186,12 @@ BackendInitialize(ClientSocket *client_sock, CAC_state cac)
 	 * aren't in the postmaster process anymore.
 	 */
 	oldcontext = MemoryContextSwitchTo(TopMemoryContext);
-	port = MyProcPort = pq_init(client_sock);
+	if (client_sock->protocol_handler == NULL)
+		client_sock->protocol_handler = GetStandardProtocolHandler();
+	port = MyProcPort = client_sock->protocol_handler->init != NULL ?
+		client_sock->protocol_handler->init(client_sock) : pq_init(client_sock);
+	if (port->protocol_handler == NULL)
+		port->protocol_handler = client_sock->protocol_handler;
 	MemoryContextSwitchTo(oldcontext);
 
 	whereToSendOutput = DestRemote; /* now safe to ereport to client */
@@ -336,15 +348,20 @@ BackendInitialize(ClientSocket *client_sock, CAC_state cac)
 	RegisterTimeout(STARTUP_PACKET_TIMEOUT, StartupPacketTimeoutHandler);
 	enable_timeout_after(STARTUP_PACKET_TIMEOUT, AuthenticationTimeout * 1000);
 
-	/* Handle direct SSL handshake */
-	status = ProcessSSLStartup(port);
+	if (port->protocol_handler->startup != NULL)
+		status = port->protocol_handler->startup(port);
+	else
+	{
+		/* Handle direct SSL handshake */
+		status = ProcessSSLStartup(port);
 
-	/*
-	 * Receive the startup packet (which might turn out to be a cancel request
-	 * packet).
-	 */
-	if (status == STATUS_OK)
-		status = ProcessStartupPacket(port, false, false);
+		/*
+		 * Receive the startup packet (which might turn out to be a cancel request
+		 * packet).
+		 */
+		if (status == STATUS_OK)
+			status = ProcessStartupPacket(port, false, false);
+	}
 
 	/*
 	 * If we're going to reject the connection due to database state, say so

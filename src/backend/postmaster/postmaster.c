@@ -104,8 +104,10 @@
 #include "port/pg_bswap.h"
 #include "postmaster/autovacuum.h"
 #include "postmaster/bgworker_internals.h"
+#include "postmaster/mysql_protocol.h"
 #include "postmaster/pgarch.h"
 #include "postmaster/postmaster.h"
+#include "postmaster/protocol_interface.h"
 #include "postmaster/syslogger.h"
 #include "postmaster/walsummarizer.h"
 #include "replication/logicallauncher.h"
@@ -1256,6 +1258,62 @@ PostmasterMain(int argc, char *argv[])
 		pfree(rawstring);
 	}
 
+	if (MySQLPortNumber > 0 && ListenAddresses)
+	{
+		char	   *rawstring;
+		List	   *elemlist;
+		ListCell   *l;
+		int			success = 0;
+
+		rawstring = pstrdup(ListenAddresses);
+
+		if (!SplitGUCList(rawstring, ',', &elemlist))
+			ereport(FATAL,
+					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+					 errmsg("invalid list syntax in parameter \"%s\"",
+							"listen_addresses")));
+
+		foreach(l, elemlist)
+		{
+			char	   *curhost = (char *) lfirst(l);
+			int			oldn = NumListenSockets;
+
+			if (strcmp(curhost, "*") == 0)
+				status = ListenServerPort(AF_UNSPEC, NULL,
+										  (unsigned short) MySQLPortNumber,
+										  NULL,
+										  ListenSockets,
+										  &NumListenSockets,
+										  MAXLISTEN);
+			else
+				status = ListenServerPort(AF_UNSPEC, curhost,
+										  (unsigned short) MySQLPortNumber,
+										  NULL,
+										  ListenSockets,
+										  &NumListenSockets,
+										  MAXLISTEN);
+
+			if (status == STATUS_OK)
+			{
+				success++;
+				for (int i = oldn; i < NumListenSockets; i++)
+					RegisterProtocolHandlerForSocket(ListenSockets[i],
+													 GetMySQLProtocolHandler());
+			}
+			else
+				ereport(WARNING,
+						(errmsg("could not create MySQL protocol listen socket for \"%s\"",
+								curhost)));
+		}
+
+		if (!success && elemlist != NIL)
+			ereport(FATAL,
+					(errmsg("could not create any MySQL protocol TCP/IP sockets")));
+
+		list_free(elemlist);
+		pfree(rawstring);
+	}
+
 #ifdef USE_BONJOUR
 	/* Register for Bonjour only if we opened TCP socket(s) */
 	if (enable_bonjour && NumListenSockets > 0)
@@ -1820,8 +1878,15 @@ ServerLoop(void)
 			if (events[i].events & WL_SOCKET_ACCEPT)
 			{
 				ClientSocket s;
+				const ProtocolInterface *handler;
 
-				if (AcceptConnection(events[i].fd, &s) == STATUS_OK)
+				memset(&s, 0, sizeof(s));
+				s.sock = PGINVALID_SOCKET;
+				handler = GetProtocolHandlerByFd(events[i].fd);
+				s.protocol_handler = handler;
+
+				if ((handler->accept != NULL ? handler->accept(events[i].fd, &s) :
+					 AcceptConnection(events[i].fd, &s)) == STATUS_OK)
 					BackendStartup(&s);
 
 				/* We no longer need the open socket in this process */

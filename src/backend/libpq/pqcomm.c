@@ -180,6 +180,7 @@ pq_init(ClientSocket *client_sock)
 	/* allocate the Port struct and copy the ClientSocket contents to it */
 	port = palloc0_object(Port);
 	port->sock = client_sock->sock;
+	port->protocol_handler = client_sock->protocol_handler;
 	memcpy(&port->raddr.addr, &client_sock->raddr.addr, client_sock->raddr.salen);
 	port->raddr.salen = client_sock->raddr.salen;
 

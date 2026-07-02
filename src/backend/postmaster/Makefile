@@ -21,9 +21,11 @@ OBJS = \
 	fork_process.o \
 	interrupt.o \
 	launch_backend.o \
+	mysql_protocol.o \
 	pgarch.o \
 	pmchild.o \
 	postmaster.o \
+	protocol_interface.o \
 	startup.o \
 	syslogger.o \
 	walsummarizer.o \
